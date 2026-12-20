@@ -1,0 +1,2 @@
+-keep class com.myname.tangosuite.** { *; }
+-dontwarn de.robv.android.xposed.**
