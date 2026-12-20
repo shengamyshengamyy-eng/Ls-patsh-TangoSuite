@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
+import android.media.AudioManager;
 
 /**
  * Hooks AudioAttributes / AudioManager (to unlock screen-recorder internal audio capture),
@@ -52,6 +53,7 @@ public final class CallAudioHook {
     };
 
     private static final AtomicBoolean POLICY_SET_ONCE = new AtomicBoolean(false);
+    private static final AtomicBoolean IS_CALL_ACTIVE = new AtomicBoolean(false);
 
     private CallAudioHook() {}
 
@@ -60,6 +62,7 @@ public final class CallAudioHook {
             hookAudioAttributesBuilder();
             hookAudioManagerCapturePolicy();
         }
+        hookAudioManagerMode();
         if (ModuleConfig.ENABLE_REMOTE_AUDIO_RECORDING) {
             hookAudioTrackLifecycle();
             hookAudioTrackWrites();
@@ -189,6 +192,29 @@ public final class CallAudioHook {
             }
         } catch (Throwable t) {
             XposedBridge.log(ModuleConfig.TAG + "ensureProcessCapturePolicy failed: " + t.getMessage());
+        }
+    }
+
+    private static void hookAudioManagerMode() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    AudioManager.class,
+                    "setMode",
+                    int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            int mode = (int) param.args[0];
+                            boolean active = (mode == AudioManager.MODE_IN_COMMUNICATION || mode == AudioManager.MODE_IN_CALL);
+                            if (IS_CALL_ACTIVE.get() != active) {
+                                IS_CALL_ACTIVE.set(active);
+                                XposedBridge.log(ModuleConfig.TAG + "Call state changed: " + active + " (mode=" + mode + ")");
+                            }
+                        }
+                    }
+            );
+        } catch (Throwable t) {
+            XposedBridge.log(ModuleConfig.TAG + "hookAudioManagerMode failed: " + t.getMessage());
         }
     }
 
@@ -584,6 +610,9 @@ public final class CallAudioHook {
         synchronized (TRACK_LOCK) {
             rec = TRACK_RECORDERS.get(track);
             if (rec == null || rec.isStopRequested()) {
+                if (!IS_CALL_ACTIVE.get()) {
+                    return;
+                }
                 Context ctx = AndroidAppHelper.currentApplication();
                 if (ctx == null) {
                     return;
@@ -609,6 +638,9 @@ public final class CallAudioHook {
         synchronized (RECORD_LOCK) {
             rec = RECORD_RECORDERS.get(record);
             if (rec == null || rec.isStopRequested()) {
+                if (!IS_CALL_ACTIVE.get()) {
+                    return;
+                }
                 Context ctx = AndroidAppHelper.currentApplication();
                 if (ctx == null) {
                     return;
